@@ -1,0 +1,48 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.tron.chat'
+    compileSdk 36
+    buildFeatures { resValues = true }
+    defaultConfig {
+        applicationId 'com.tron.chat'
+        minSdk 26
+        targetSdk 35
+        versionCode 7
+        versionName '1.6'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        def config = file('google-services.json')
+        if (config.exists()) {
+            def data = new groovy.json.JsonSlurper().parse(config)
+            def client = data.client.find { it.client_info.android_client_info.package_name == applicationId }
+            if (!client) throw new GradleException('Firebase config must contain com.tron.chat')
+            resValue 'string', 'google_app_id', client.client_info.mobilesdk_app_id
+            resValue 'string', 'google_api_key', client.api_key[0].current_key
+            resValue 'string', 'gcm_defaultSenderId', data.project_info.project_number
+            resValue 'string', 'project_id', data.project_info.project_id
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    def signingFile = rootProject.file('release-signing.properties')
+    if (signingFile.exists()) {
+        def signing = new Properties()
+        signingFile.withInputStream { signing.load(it) }
+        signingConfigs {
+            release {
+                storeFile file(signing['storeFile'])
+                storePassword signing['storePassword']
+                keyAlias signing['keyAlias']
+                keyPassword signing['keyPassword']
+            }
+        }
+        buildTypes { release { signingConfig signingConfigs.release } }
+    }
+}
+dependencies {
+    implementation 'com.google.firebase:firebase-messaging:24.1.1'
+    implementation 'androidx.core:core:1.15.0'
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test:core:1.6.1'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}
