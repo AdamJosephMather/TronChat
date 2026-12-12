@@ -101,8 +101,8 @@ public class MainActivity extends Activity {
         header.addView(fade, fadeSize);
         ImageView wordmark = new ImageView(this); wordmark.setImageResource(R.drawable.tron_wordmark);
         wordmark.setScaleType(ImageView.ScaleType.FIT_CENTER); wordmark.setContentDescription("TRON");
-        FrameLayout.LayoutParams wordmarkSize = new FrameLayout.LayoutParams(dp(136f * 2 / 3), dp(136f * 2 / 3), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        wordmarkSize.topMargin = dp(16); header.addView(wordmark, wordmarkSize);
+        FrameLayout.LayoutParams wordmarkSize = new FrameLayout.LayoutParams(dp(136f * 2 / 3), dp(40), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        wordmarkSize.topMargin = dp(8); header.addView(wordmark, wordmarkSize);
         TextView gear = text("⚙", 20, muted); gear.setGravity(Gravity.CENTER); gear.setContentDescription("Connection settings");
         gear.setOnClickListener(v -> settings(false));
         FrameLayout.LayoutParams gearSize = new FrameLayout.LayoutParams(dp(48), dp(40), Gravity.TOP | Gravity.END);
@@ -138,7 +138,7 @@ public class MainActivity extends Activity {
             // inset; the 65% scrim stays constant throughout the status bar.
             statusScrimSize.height = safe.top; statusScrim.setLayoutParams(statusScrimSize);
             fadeSize.topMargin = safe.top; fade.setLayoutParams(fadeSize);
-            wordmarkSize.topMargin = safe.top + dp(16); wordmark.setLayoutParams(wordmarkSize);
+            wordmarkSize.topMargin = safe.top + dp(8); wordmark.setLayoutParams(wordmarkSize);
             gearSize.topMargin = safe.top + dp(8); gear.setLayoutParams(gearSize);
             headerSize.height = safe.top + dp(headerHeight + 8); header.setLayoutParams(headerSize);
             scroll.setPadding(dp(16), safe.top + dp(headerHeight + 20), dp(16), dp(12));
