@@ -7,6 +7,22 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ConnectionErrorsTest {
+    @Test public void missingMessageStillIdentifiesFailureAndLocation() {
+        Exception error = new Exception();
+        String details = ConnectionErrors.diagnostic("Unlock password", error);
+        assertTrue(details.contains("Unlock password"));
+        assertTrue(details.contains("java.lang.Exception"));
+        assertTrue(details.contains("ConnectionErrorsTest"));
+        assertFalse(details.contains("null"));
+    }
+    @Test public void diagnosticOmitsSensitiveExceptionMessages() {
+        Exception error = new Exception("private message or password", new IllegalStateException("secret"));
+        String details = ConnectionErrors.diagnostic("HTTP request", error);
+        assertTrue(details.contains("IllegalStateException"));
+        assertFalse(details.contains("private message"));
+        assertFalse(details.contains("secret"));
+    }
+
     @Test public void androidPlaintextTlsErrorGetsActionableExplanation() {
         IOException error = new SSLException("Unable to parse TLS packet header");
         IOException explained = ConnectionErrors.explain(error);

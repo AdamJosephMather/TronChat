@@ -42,6 +42,22 @@ public class MainActivity extends Activity {
     private long rendered = -1;
     private String renderedStatus = "";
     private ChatSync sync;
+    private boolean watchingNetwork;
+    private final android.net.ConnectivityManager.NetworkCallback networkChanges =
+            new android.net.ConnectivityManager.NetworkCallback() {
+        private android.net.Network validated;
+        @Override public void onLost(android.net.Network network) {
+            if (network.equals(validated)) validated = null;
+        }
+        @Override public void onCapabilitiesChanged(android.net.Network network,
+                android.net.NetworkCapabilities capabilities) {
+            if (capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    && !network.equals(validated)) {
+                validated = network;
+                sync.request();
+            }
+        }
+    };
     private final BroadcastReceiver updates = new BroadcastReceiver() {
         public void onReceive(Context c, Intent intent) { if (sync != null) sync.request(); }
     };
@@ -81,7 +97,7 @@ public class MainActivity extends Activity {
         state = text("Your private connection", 10, muted); state.setSingleLine(true);
         state.setEllipsize(android.text.TextUtils.TruncateAt.END);
         state.setGravity(Gravity.CENTER_VERTICAL | Gravity.START); state.setPadding(dp(16), 0, dp(16), 0);
-        state.setContentDescription("Chat status; tap to refresh"); state.setOnClickListener(v -> sync.request());
+        state.setContentDescription("Chat status; tap to refresh"); state.setOnClickListener(v -> { if (ChatSync.needsCredentials) settings(false); else sync.request(); });
 
         final int headerHeight = 152;
         FrameLayout chatArea = new FrameLayout(this);
@@ -305,7 +321,14 @@ public class MainActivity extends Activity {
                     if (job.isCancelled()) { toast("Send cancelled — draft kept."); return; }
                     if (isDestroyed() || isFinishing()) { toast(String.valueOf(e.getMessage())); return; }
                     new AlertDialog.Builder(this).setTitle("Message wasn't confirmed")
-                    .setMessage(e.getMessage()+"\n\nYour draft is kept. Tap send to retry safely.").setPositiveButton("OK",null).show(); }); }
+                    .setMessage((e.getMessage() == null ? ConnectionErrors.diagnostic("Sending message", e) : e.getMessage())
+                            + "\n\nYour draft is kept. Tap send to retry safely.")
+                    .setNeutralButton("Copy details", (dialog, which) -> {
+                        android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Tron error",
+                                ConnectionErrors.diagnostic("Tron 1.8.2 send failure", e)));
+                        toast("Error details copied");
+                    }).setPositiveButton("OK",null).show(); }); }
             });
         } catch (Exception e) { toast(e.getMessage()); }
     }
@@ -370,6 +393,7 @@ public class MainActivity extends Activity {
         String base = Store.url(this), token = Store.prefs(this).getString("fcm_token", "");
         String secret;
         try { secret = Store.password(this); } catch (Exception ignored) { secret = ""; }
+        Store.forgetPassword(); ChatSync.needsCredentials=false;
         Store.prefs(this).edit().putBoolean("enabled",false).apply(); ChatSync.status="Disconnected"; refresh();
         final String password = secret;
         if (!base.isEmpty() && !token.isEmpty()) network.execute(() -> {
@@ -398,8 +422,17 @@ public class MainActivity extends Activity {
         super.onStart(); visible=true;
         androidx.core.content.ContextCompat.registerReceiver(this, updates, new IntentFilter("com.tron.chat.UPDATE"), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
         if (!Store.url(this).isEmpty() && Store.prefs(this).getBoolean("enabled",false)) sync.start();
+        try {
+            getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(networkChanges);
+            watchingNetwork = true;
+        } catch (RuntimeException ignored) { }
         refresh(); getSystemService(NotificationManager.class).cancel(2); getSystemService(NotificationManager.class).cancel("tron_messages",0);
     }
-    @Override protected void onStop() { visible=false; sync.stop(); unregisterReceiver(updates); super.onStop(); }
+    @Override protected void onStop() {
+        if (watchingNetwork) {
+            getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(networkChanges);
+            watchingNetwork = false;
+        }
+        visible=false; sync.stop(); unregisterReceiver(updates); super.onStop(); }
     @Override protected void onDestroy() { sync.close(); network.shutdown(); super.onDestroy(); }
 }

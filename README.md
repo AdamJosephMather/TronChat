@@ -4,7 +4,7 @@ An Android companion for a self-hosted Tron server. The app is named **Tron** an
 
 The midnight navy interface has pale blue message bubbles and a glowing **TRON** wordmark rendered in Bauhaus 93 Regular. Messages scroll behind the status bar under a 65% background overlay that fades to transparent below it. Connection status sits above the composer. The helmet illustration is used only for the launcher icon.
 
-There is no permanent app connection, polling timer, foreground service, or ongoing connection notification. Firebase signals new messages; the app fetches durable history over authenticated HTTPS when opened, after sending, on a foreground push, or when the status line is tapped.
+There is no permanent app connection, polling timer, foreground service, or ongoing connection notification. Firebase signals new messages; the app fetches durable history over authenticated HTTPS when opened, after sending, on a foreground push, when the status line is tapped, or when the foreground app regains a validated network connection.
 
 The app starts with an empty server address. No hosted service, default account, Firebase project, password, certificate, or signing key is provided. You host Tron and supply your own configuration.
 
@@ -70,9 +70,9 @@ References: [Firebase Android setup](https://firebase.google.com/docs/cloud-mess
 
 ## Images and storage
 
-The + button opens the image picker and becomes X while an image is attached/loading. X removes or cancels it and restores +. Images are resized and encoded as JPEG, capped at 8 MB, and validated with Pillow. Animated images send their first frame. Failed sends retain the current draft and reuse its message ID on retry.
+The + button opens the image picker and becomes X while an image is attached/loading. X removes or cancels it and restores +. Images are resized and encoded as JPEG, capped at 8 MB, and validated with Pillow. Animated images send their first frame. Failed sends retain the current draft and reuse its message ID on retry. Stalled requests get up to three attempts, with a 32-second per-attempt budget plus an image upload allowance, within the overall request deadline.
 
-Passwords are encrypted with Android Keystore. The phone caches the newest 500 messages in app-private storage; backup/transfer is disabled. Server history, images and device registrations stay in private `state/tronchat/`. Removing the app or clearing storage removes local data. To rotate the server password, replace `password.txt` with a new random value of at least 24 characters, restart Tron, and reconnect devices.
+Passwords are encrypted with Android Keystore. Credential operations are serialized; a successfully unlocked password is reused only in process memory until its encrypted record changes or the app disconnects. Reconnecting can replace an unreadable saved password without clearing same-server history. The phone caches the newest 500 messages in app-private storage; backup/transfer is disabled. Server history, images and device registrations stay in private `state/tronchat/`. Removing the app or clearing storage removes local data. To rotate the server password, replace `password.txt` with a new random value of at least 24 characters, restart Tron, and reconnect devices.
 
 ## Plugin and API contract
 

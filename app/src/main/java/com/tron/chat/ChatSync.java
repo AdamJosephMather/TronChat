@@ -8,6 +8,7 @@ import org.json.*;
 /** Finite, foreground-only history fetches. No polling, timer, or service. */
 final class ChatSync implements AutoCloseable {
     static volatile String status = "Ready";
+    static volatile boolean needsCredentials;
     private final Context context;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private Runnable changed;
@@ -38,6 +39,7 @@ final class ChatSync implements AutoCloseable {
                     if (closed || !active || expected != generation) continue;
                     JSONArray messages = response.getJSONArray("messages");
                     Store.append(context, messages);
+                    needsCredentials = false;
                     status = response.optString("state", "idle");
                     if (messages.length() == 100) queued = true; // Drain older history, then stop.
                     if (changed != null) changed.run();
@@ -45,7 +47,9 @@ final class ChatSync implements AutoCloseable {
             } catch (Exception error) {
                 synchronized (this) {
                     if (closed || !active || expected != generation) continue;
-                    status = "Tap to retry · " + (error.getMessage() == null ? "Server unavailable" : error.getMessage());
+                    needsCredentials = error instanceof Store.CredentialException;
+                    status = needsCredentials ? "Saved password unavailable · Tap to reconnect"
+                            : "Tap to retry · " + (error.getMessage() == null ? "Server unavailable" : error.getMessage());
                     if (changed != null) changed.run();
                 }
             }

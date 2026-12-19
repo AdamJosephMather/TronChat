@@ -9,6 +9,7 @@ import android.content.Context;
 
 final class Api {
     static volatile long baseTimeoutMs = 45000;
+    static volatile long attemptTimeoutMs = 32000;
     static volatile long uploadAllowanceMs = 120000;
     static final int ATTEMPTS = 3;
     static final long RETRY_PAUSE_MS = 400;
@@ -46,18 +47,21 @@ final class Api {
 
     static byte[] request(String base, String password, String path, JSONObject body, Job job) throws Exception {
         final byte[] data = body == null ? null : body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        final long deadline = System.currentTimeMillis() + timeoutFor(data == null ? 0 : data.length);
+        final long budget = timeoutFor(data == null ? 0 : data.length);
+        final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budget);
         Exception last = null;
         for (int attempt = 1; attempt <= ATTEMPTS; attempt++) {
             if (job != null && job.isCancelled()) throw new IOException("Send cancelled");
             final AtomicReference<HttpURLConnection> open = new AtomicReference<>();
             final Future<byte[]> task = WORKERS.submit(() -> exchange(base, password, path, data, open, job));
-            long left = Math.max(1, deadline - System.currentTimeMillis());
+            long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (left <= 0) { abandon(task, open); break; }
             try {
-                return task.get(left, TimeUnit.MILLISECONDS);
+                return task.get(Math.min(left, attemptTimeoutMs + budget - baseTimeoutMs), TimeUnit.MILLISECONDS);
             } catch (TimeoutException timeout) {
                 abandon(task, open);
-                throw new IOException("The server didn't answer in time. Check your connection and tap send to retry; your draft is kept.");
+                last = new SocketTimeoutException("The server did not answer in time");
+                if (attempt == ATTEMPTS) break;
             } catch (InterruptedException interrupted) {
                 abandon(task, open);
                 Thread.currentThread().interrupt();
@@ -69,14 +73,16 @@ final class Api {
                 if (!(cause instanceof Exception)) throw new IOException(String.valueOf(cause));
                 last = (Exception) cause;
                 if (!(cause instanceof IOException) || attempt == ATTEMPTS
-                        || System.currentTimeMillis() + RETRY_PAUSE_MS >= deadline) break;
+                        || System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(RETRY_PAUSE_MS * attempt) >= deadline) break;
                 // Connection-level failures (a dropped mobile link, a stale pooled socket)
                 // are retried on a fresh connection. Sends are safe to repeat: the server
                 // deduplicates them by the client_id in the body.
-                Thread.sleep(RETRY_PAUSE_MS * attempt);
             }
+            if (job != null && job.isCancelled()) throw new IOException("Send cancelled");
+            if (TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()) <= RETRY_PAUSE_MS * attempt) break;
+            Thread.sleep(RETRY_PAUSE_MS * attempt);
         }
-        throw explain(last);
+        throw explain(last == null ? new SocketTimeoutException("Request timed out") : last);
     }
 
     /** A readable summary plus what to do next; the original exception is kept as the cause. */
@@ -143,7 +149,18 @@ final class Api {
         return json(c, path, body, null);
     }
     static JSONObject json(Context c, String path, JSONObject body, Job job) throws Exception {
-        byte[] data = request(Store.url(c), Store.password(c), path, body, job);
-        return new JSONObject(new String(data, java.nio.charset.StandardCharsets.UTF_8));
+        String password;
+        try { password = Store.password(c); }
+        catch (Store.CredentialException error) { throw error; }
+        byte[] data;
+        try { data = request(Store.url(c), password, path, body, job); }
+        catch (Exception error) {
+            throw new IOException((error.getMessage() == null ? "Request failed" : error.getMessage())
+                    + "\n\n" + ConnectionErrors.diagnostic("HTTP request", error), error);
+        }
+        try { return new JSONObject(new String(data, java.nio.charset.StandardCharsets.UTF_8)); }
+        catch (Exception error) {
+            throw ConnectionErrors.failure("Server replied, but its response could not be read", error);
+        }
     }
 }
