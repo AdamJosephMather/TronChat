@@ -21,7 +21,11 @@ import com.google.firebase.messaging.FirebaseMessaging;
 public class MainActivity extends Activity {
     static volatile boolean visible;
     private final int navy = 0xff030d16, pale = 0xffb6e5fa, muted = 0xff8da6b7;
-    private final ExecutorService network = Executors.newFixedThreadPool(3);
+    // Cached (not fixed): one stalled upload or image download on a dying mobile
+    // link must never starve the pool and freeze the send button for good.
+    private final ExecutorService network = Executors.newCachedThreadPool(r -> {
+        Thread thread = new Thread(r, "tron-network"); thread.setDaemon(true); return thread;
+    });
     private final Map<String, Bitmap> images = Collections.synchronizedMap(new LinkedHashMap<String, Bitmap>(32, .75f, true) {
         protected boolean removeEldestEntry(Map.Entry<String, Bitmap> e) { return size() > 24; }
     });
@@ -33,6 +37,7 @@ public class MainActivity extends Activity {
     private boolean preparingImage;
     private int attachmentGeneration;
     private boolean sending;
+    private Api.Job sendJob;
     private JSONObject retryPayload;
     private long rendered = -1;
     private String renderedStatus = "";
@@ -280,7 +285,7 @@ public class MainActivity extends Activity {
         });
     }
     private void send() {
-        if (sending) return;
+        if (sending) { if (sendJob != null) { sendJob.cancel(); toast("Cancelling send — your draft is kept"); } return; }
         if (preparingImage) { toast("Wait for the image to finish preparing, or tap X to remove it."); return; }
         if (Store.url(this).isEmpty()) { settings(true); return; }
         String text=input.getText().toString().trim();
@@ -291,16 +296,20 @@ public class MainActivity extends Activity {
             if (retryPayload == null || !text.equals(retryPayload.optString("text")) || !image.equals(retryPayload.optString("image")))
                 retryPayload=new JSONObject().put("text",text).put("image",image).put("client_id",UUID.randomUUID().toString());
             JSONObject payload=retryPayload; sending=true; send.setText("…"); input.setEnabled(false); attachmentButton.setEnabled(false);
+            final Api.Job job=new Api.Job(); sendJob=job;
             network.execute(() -> {
                 try {
-                    Api.json(this,"/v1/messages",payload);
-                    runOnUiThread(() -> { input.setText(""); clearAttachment(); finishSend(); sync.request(); scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN)); });
-                } catch (Exception e) { runOnUiThread(() -> { finishSend(); new AlertDialog.Builder(this).setTitle("Message wasn't confirmed")
+                    Api.json(this,"/v1/messages",payload,job);
+                    runOnUiThread(() -> { if (isDestroyed()) return; input.setText(""); clearAttachment(); finishSend(); sync.request(); scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN)); });
+                } catch (Exception e) { runOnUiThread(() -> { finishSend();
+                    if (job.isCancelled()) { toast("Send cancelled — draft kept."); return; }
+                    if (isDestroyed() || isFinishing()) { toast(String.valueOf(e.getMessage())); return; }
+                    new AlertDialog.Builder(this).setTitle("Message wasn't confirmed")
                     .setMessage(e.getMessage()+"\n\nYour draft is kept. Tap send to retry safely.").setPositiveButton("OK",null).show(); }); }
             });
         } catch (Exception e) { toast(e.getMessage()); }
     }
-    private void finishSend() { sending=false; send.setText("➤"); input.setEnabled(true); attachmentButton.setEnabled(true); }
+    private void finishSend() { sending=false; sendJob=null; send.setText("➤"); input.setEnabled(true); attachmentButton.setEnabled(true); }
     private void settings(boolean first) {
         if (sending) { toast("Wait for the message to finish sending"); return; }
         LinearLayout form=new LinearLayout(this); form.setOrientation(LinearLayout.VERTICAL); form.setPadding(dp(24),dp(8),dp(24),0);
