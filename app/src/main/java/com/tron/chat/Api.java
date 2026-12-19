@@ -10,6 +10,8 @@ import android.content.Context;
 final class Api {
     static volatile long baseTimeoutMs = 45000;
     static volatile long uploadAllowanceMs = 120000;
+    static final int ATTEMPTS = 3;
+    static final long RETRY_PAUSE_MS = 400;
     static final int CONNECT_TIMEOUT_MS = 12000;
     static final int READ_TIMEOUT_MS = 32000;
     private static final ExecutorService WORKERS = Executors.newCachedThreadPool(r -> {
@@ -18,13 +20,18 @@ final class Api {
         return thread;
     });
 
-    /** Total time one request may take: a floor plus an allowance for its upload size. */
+    /** Total time one request may take, across all attempts: a floor plus an upload allowance. */
     static long timeoutFor(int bodyBytes) {
         long extra = bodyBytes <= 0 ? 0 : Math.min(uploadAllowanceMs, bodyBytes / 60L);
         return baseTimeoutMs + extra;
     }
 
-    /** Handle the UI can use to abandon an in-flight request (e.g. tap send again to cancel). */
+    /** A refusal from the server (bad password, HTTP error); never retried. */
+    static final class Fatal extends IOException {
+        Fatal(String message) { super(message); }
+    }
+
+    /** Handle the UI can use to abandon an in-flight request (tapping send again cancels). */
     static final class Job {
         private volatile HttpURLConnection connection;
         private volatile boolean cancelled;
@@ -39,23 +46,52 @@ final class Api {
 
     static byte[] request(String base, String password, String path, JSONObject body, Job job) throws Exception {
         final byte[] data = body == null ? null : body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        final AtomicReference<HttpURLConnection> open = new AtomicReference<>();
-        final Future<byte[]> task = WORKERS.submit(() -> exchange(base, password, path, data, open, job));
-        try {
-            return task.get(timeoutFor(data == null ? 0 : data.length), TimeUnit.MILLISECONDS);
-        } catch (TimeoutException timeout) {
-            abandon(task, open);
-            throw new IOException("The server didn't answer in time. Check your connection and tap send to retry; your draft is kept.");
-        } catch (InterruptedException interrupted) {
-            abandon(task, open);
-            Thread.currentThread().interrupt();
-            throw new IOException("Send cancelled");
-        } catch (ExecutionException failure) {
-            Throwable cause = failure.getCause();
+        final long deadline = System.currentTimeMillis() + timeoutFor(data == null ? 0 : data.length);
+        Exception last = null;
+        for (int attempt = 1; attempt <= ATTEMPTS; attempt++) {
             if (job != null && job.isCancelled()) throw new IOException("Send cancelled");
-            if (cause instanceof Exception) throw (Exception) cause;
-            throw new IOException(String.valueOf(cause));
+            final AtomicReference<HttpURLConnection> open = new AtomicReference<>();
+            final Future<byte[]> task = WORKERS.submit(() -> exchange(base, password, path, data, open, job));
+            long left = Math.max(1, deadline - System.currentTimeMillis());
+            try {
+                return task.get(left, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException timeout) {
+                abandon(task, open);
+                throw new IOException("The server didn't answer in time. Check your connection and tap send to retry; your draft is kept.");
+            } catch (InterruptedException interrupted) {
+                abandon(task, open);
+                Thread.currentThread().interrupt();
+                throw new IOException("Send cancelled");
+            } catch (ExecutionException failure) {
+                Throwable cause = failure.getCause();
+                if (job != null && job.isCancelled()) throw new IOException("Send cancelled");
+                if (cause instanceof Fatal) throw (Exception) cause;
+                if (!(cause instanceof Exception)) throw new IOException(String.valueOf(cause));
+                last = (Exception) cause;
+                if (!(cause instanceof IOException) || attempt == ATTEMPTS
+                        || System.currentTimeMillis() + RETRY_PAUSE_MS >= deadline) break;
+                // Connection-level failures (a dropped mobile link, a stale pooled socket)
+                // are retried on a fresh connection. Sends are safe to repeat: the server
+                // deduplicates them by the client_id in the body.
+                Thread.sleep(RETRY_PAUSE_MS * attempt);
+            }
         }
+        throw explain(last);
+    }
+
+    /** A readable summary plus what to do next; the original exception is kept as the cause. */
+    static Exception explain(Exception error) {
+        Throwable root = error;
+        StringBuilder text = new StringBuilder();
+        for (int depth = 0; root != null && depth < 4; depth++, root = root.getCause()) {
+            String message = String.valueOf(root.getMessage()).trim();
+            if (message.isEmpty() || message.equals("null") || text.indexOf(message) >= 0) continue;
+            if (text.length() > 0) text.append(" / ");
+            text.append(message);
+        }
+        if (text.length() == 0) text.append(error.getClass().getSimpleName());
+        return new IOException("Couldn't finish talking to the server (" + text + ").\n\n"
+            + "Retrying is safe: the same message id is reused, so it can't be sent twice.", error);
     }
 
     private static void abandon(Future<byte[]> task, AtomicReference<HttpURLConnection> open) {
@@ -71,6 +107,11 @@ final class Api {
         if (job != null) job.attach(conn);
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS); conn.setReadTimeout(READ_TIMEOUT_MS);
         conn.setInstanceFollowRedirects(false);
+        conn.setUseCaches(false);
+        // The server answers with HTTP/1.0 and closes each socket. Without this the
+        // Android client can hand a later request the socket the server already closed,
+        // which surfaces as IOException "connection closed" on an otherwise fine network.
+        conn.setRequestProperty("Connection", "close");
         conn.setRequestProperty("Authorization", "Bearer " + password);
         try {
             if (data != null) {
@@ -81,15 +122,15 @@ final class Api {
             }
             int code = conn.getResponseCode();
             if (code != 200) {
-                if (code == 401) throw new IOException("Incorrect password. Open connection settings.");
-                if (code == 429) throw new IOException("Too many login attempts. Wait one minute.");
-                throw new IOException("Server returned HTTP " + code);
+                if (code == 401) throw new Fatal("Incorrect password. Open connection settings.");
+                if (code == 429) throw new Fatal("Too many login attempts. Wait one minute.");
+                throw new Fatal("Server returned HTTP " + code);
             }
             try (InputStream in = conn.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[8192]; int count;
                 while ((count = in.read(buffer)) != -1) {
                     out.write(buffer, 0, count);
-                    if (out.size() > 14*1024*1024) throw new IOException("Response too large");
+                    if (out.size() > 14*1024*1024) throw new Fatal("Response too large");
                 }
                 return out.toByteArray();
             }
